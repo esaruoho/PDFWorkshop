@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { execSync } from "child_process";
-import { createCanvas } from "canvas";
+import { createCanvas, loadImage } from "canvas";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 
@@ -225,6 +225,39 @@ const LOOP_ESCALATION = [
   { repeat_penalty: 1.8, temperature: 0.5, top_k: 40, num_predict: 2048 },
 ];
 
+
+// ---- two-column split (2026-12-05) ----
+// GLM-OCR reads a two-column page (US patents, journals) straight ACROSS both columns,
+// interleaving them line by line (US 5,149,407: 11 of 16 test sentences unrecoverable).
+// Detect a vertical white gutter near the page centre; if present, OCR left then right column.
+// Disable with OCR_COLUMN_SPLIT=0.
+const COLUMN_SPLIT = process.env.OCR_COLUMN_SPLIT !== "0";
+export async function splitTwoColumns(base64Data) {
+  const img = await loadImage(Buffer.from(base64Data, "base64"));
+  const W = img.width, H = img.height;
+  const c = createCanvas(W, H); const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+  const y0 = Math.floor(H * 0.12), y1 = Math.floor(H * 0.95);
+  const px = ctx.getImageData(0, y0, W, y1 - y0).data;
+  const rows = y1 - y0, ink = new Float64Array(W);
+  for (let y = 0; y < rows; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4; if (px[i] + px[i + 1] + px[i + 2] < 384) ink[x]++;
+  }
+  for (let x = 0; x < W; x++) ink[x] /= rows;
+  const lo = Math.floor(W * 0.38), hi = Math.floor(W * 0.62), minRun = Math.max(6, Math.floor(W * 0.006));
+  let best = null, s = -1;
+  for (let x = lo; x <= hi; x++) {
+    const clear = ink[x] < 0.02;
+    if (clear && s < 0) s = x;
+    if ((!clear || x === hi) && s >= 0) { const e = clear ? x : x - 1; if (e - s + 1 >= minRun && (!best || e - s > best[1] - best[0])) best = [s, e]; s = -1; }
+  }
+  if (!best) return null;
+  const sum = (a, b) => { let v = 0; for (let x = a; x < b; x++) v += ink[x]; return v / (b - a); };
+  if (sum(0, best[0]) < 0.03 || sum(best[1] + 1, W) < 0.03) return null; // one side empty: not two columns
+  const cut = Math.floor((best[0] + best[1]) / 2);
+  const crop = (x, w) => { const k = createCanvas(w, H); k.getContext("2d").drawImage(c, x, 0, w, H, 0, 0, w, H); return k.toBuffer("image/png").toString("base64"); };
+  return [crop(0, cut), crop(cut, W - cut)];
+}
+
 async function ocrPage(base64Data) {
   let lastError = "unknown";
   for (let attempt = 1; attempt <= MAX_PAGE_ATTEMPTS; attempt++) {
@@ -433,7 +466,17 @@ async function processPdf(pdfPath, outputDir) {
       }
     }
 
-    const result = await ocrPage(base64);
+    let result;
+    const cols = COLUMN_SPLIT ? await splitTwoColumns(base64).catch(() => null) : null;
+    if (cols) {
+      process.stdout.write(` [2-col]`);
+      const L = await ocrPage(cols[0]), R = await ocrPage(cols[1]);
+      result = (L && L.text) || (R && R.text)
+        ? { ...(L && L.text ? L : R), text: [L && L.text, R && R.text].filter(Boolean).join("\n\n"), columns: 2 }
+        : (L || R);
+    } else {
+      result = await ocrPage(base64);
+    }
 
     if (result && result.text) {
       if (!backend) backend = result.backend;
