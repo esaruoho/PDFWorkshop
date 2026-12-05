@@ -22,6 +22,20 @@ case "${*:-}" in
   *) source /Users/esaruoho/work/comms/scripts/single-instance.sh && single_instance ocr-supervisor ;;
 esac
 
+# One-shot "after OCR" commands (2026-12-05). This supervisor is (re)started only
+# when the OCR worker is idle: repo-puller defers the PDFWorkshop restart while a
+# job is rendering/processing. So anything waiting in after-ocr-once/ runs right
+# after the current job: each file is moved into the pakettibot file inbox (body
+# = what follows `!pk `, e.g. `cycle`) and is gone afterwards: it runs once.
+AFTER_OCR=/Users/esaruoho/work/comms/queue/after-ocr-once
+if [[ -d "$AFTER_OCR" ]]; then
+  for f in "$AFTER_OCR"/*.txt; do
+    [[ -f "$f" ]] || continue
+    echo "[after-ocr-once] handing $(basename "$f") to pakettibot: $(head -c 80 "$f")"
+    /bin/mv "$f" "/Users/esaruoho/work/comms/queue/pakettibot-inbox/after-ocr-$(date +%s)-$(basename "$f")"
+  done
+fi
+
 # Set up Homebrew environment (macOS Apple Silicon)
 if [[ -x /opt/homebrew/bin/brew ]]; then
   eval "$(/opt/homebrew/bin/brew shellenv)"
