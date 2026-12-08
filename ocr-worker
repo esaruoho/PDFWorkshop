@@ -284,6 +284,18 @@ check_ocr_backend() {
 }
 
 # --- Process a single job ---
+# Tesseract languages for a Devanagari-script book, read from its name (2026-12-08).
+tesseract_lang() {
+  local n; n="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  if   [[ "$n" == *sanskrit*english* || "$n" == *english*sanskrit* ]]; then echo "san+eng"
+  elif [[ "$n" == *hindi*english* || "$n" == *english*hindi* ]]; then echo "hin+eng"
+  elif [[ "$n" == *sanskrit*hindi* ]]; then echo "san+hin"
+  elif [[ "$n" == *hindi* ]]; then echo "hin+san"
+  elif [[ "$n" == *marathi* ]]; then echo "mar+san"
+  elif [[ "$n" == *nepali* ]]; then echo "nep+san"
+  else echo "san+hin"; fi
+}
+
 process_job() {
   local job_file="$1"
   local job_name
@@ -309,10 +321,11 @@ process_job() {
   fi
 
   # 2026-12-08 SCRIPT GUARD: glm-ocr cannot read Devanagari — it loops to the token cap on every page
-  # (Rig-Veda bhashya: 23 h of GPU for garbage). Such books go to needs-tesseract/ (a TODO the worker
-  # never drains; MASTER-OCR-LEDGER lists them) instead of blocking the queue. OCR_ALLOW_INDIC=1 overrides.
+  # (Rig-Veda bhashya: 23 h of GPU for garbage). Such books go to needs-tesseract/ (drained one book
+  # after each glm job by the main loop via tesseract-ocr.py; MASTER-OCR-LEDGER lists them) instead of blocking the queue. OCR_ALLOW_INDIC=1 overrides.
   local _lc; _lc="$(printf '%s' "$job_name" | tr '[:upper:]' '[:lower:]')"
-  if [[ "${OCR_ALLOW_INDIC:-0}" != "1" && "$_lc" =~ (sanskrit|hindi|devanagari|marathi|nepali) ]]; then
+  [[ "${2:-}" == "tesseract" ]] && engine="tesseract"
+  if [[ "$engine" != "tesseract" && "${OCR_ALLOW_INDIC:-0}" != "1" && "$_lc" =~ (sanskrit|hindi|devanagari|marathi|nepali) ]]; then
     mkdir -p "$REPO_DIR/queue/needs-tesseract"
     echo "deferred: needs-tesseract (script guard $(date +%F))" >> "$job_file"
     mv "$job_file" "$REPO_DIR/queue/needs-tesseract/"
@@ -369,7 +382,13 @@ process_job() {
   log "  Running OCR (engine: ${engine})..."
   local ocr_log="${work_dir}/ocr-output.log"
   local ocr_exit=0
-  if ! node "$OCR_SCRIPT" "$pdf_path" --output "$output_dir" 2>&1 | tee "$ocr_log" | while IFS= read -r line; do
+  local -a ocr_cmd=(node "$OCR_SCRIPT" "$pdf_path" --output "$output_dir")
+  if [[ "$engine" == "tesseract" ]]; then
+    local tlang; tlang="$(tesseract_lang "$job_name")"
+    log "  Tesseract (CPU) languages: ${tlang}"
+    ocr_cmd=(/usr/bin/python3 "$REPO_DIR/tesseract-ocr.py" "$pdf_path" "$output_dir" --lang "$tlang")
+  fi
+  if ! "${ocr_cmd[@]}" 2>&1 | tee "$ocr_log" | while IFS= read -r line; do
     echo "  [ocr] $line"
   done; then
     ocr_exit=1
@@ -521,6 +540,12 @@ JOEOF
   if [[ -n "$local_job" ]]; then
     heartbeat "starting_job" "$(basename "$local_job" .job)"
     process_job "$local_job" || true
+    # Interleave: one needs-tesseract book (CPU) after each glm job, so neither queue starves.
+    tjob="$(ls -tr "$REPO_DIR/queue/needs-tesseract"/*.job 2>/dev/null | head -1 || true)"
+    if [[ -n "$tjob" ]]; then
+      heartbeat "starting_job" "tesseract $(basename "$tjob" .job)"
+      process_job "$tjob" tesseract || true
+    fi
     check_self_update
     heartbeat "between_jobs" "last=$(basename "$local_job" .job)"
 
