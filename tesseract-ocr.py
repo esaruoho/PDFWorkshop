@@ -37,8 +37,9 @@ def main():
     # tesseract on the Mini cannot open files under /tmp: work beside the output.
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         for i in range(n):
-            png = os.path.join(tmp, "p.png")
-            doc[i].get_pixmap(dpi=dpi).save(png)
+            # grayscale JPEG: tesseract embeds its input image in the page PDF; PNG made ~7 MB/page.
+            png = os.path.join(tmp, "p.jpg")
+            doc[i].get_pixmap(dpi=dpi, colorspace=fitz.csGRAY).save(png, jpg_quality=70)
             stem = os.path.join(tmp, "p")
             r = subprocess.run([TESS, png, stem, "-l", lang, "txt", "pdf"],
                                capture_output=True, text=True)
