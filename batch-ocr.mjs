@@ -53,12 +53,25 @@ function writeHeartbeat(state) {
   }
 }
 
+// --- Crash locator (2026-12-08) ---
+// An async pdf.js error once killed the worker after "359 pages" with no hint of where it died.
+// OCR_AT always holds the current file / page / step; any uncaught error prints it before exit.
+const OCR_AT = { file: "?", page: 0, of: 0, step: "start" };
+function crashHere(kind, err) {
+  const where = `file=${OCR_AT.file} page=${OCR_AT.page}/${OCR_AT.of} step=${OCR_AT.step}`;
+  console.error(`\nOCR CRASHED (${kind}) at ${where}: ${err && err.message ? err.message.split("\n")[0] : err}`);
+  process.exit(1);
+}
+process.on("uncaughtException", (e) => crashHere("uncaughtException", e));
+process.on("unhandledRejection", (e) => crashHere("unhandledRejection", e));
+
 // --- Helpers ---
 function arrayBufferToBase64(buffer) {
   return Buffer.from(buffer).toString("base64");
 }
 
 async function renderPageToBase64(pdfDoc, pageNum, scale = 2) {
+  OCR_AT.page = pageNum; OCR_AT.step = "pdfjs-render";
   const page = await pdfDoc.getPage(pageNum);
   const viewport = page.getViewport({ scale });
   const canvas = createCanvas(viewport.width, viewport.height);
@@ -69,6 +82,7 @@ async function renderPageToBase64(pdfDoc, pageNum, scale = 2) {
     viewport,
   }).promise;
 
+  OCR_AT.step = "ocr-model";
   // canvas.toBuffer returns a PNG Buffer
   return canvas.toBuffer("image/png").toString("base64");
 }
@@ -378,8 +392,10 @@ async function processPdf(pdfPath, outputDir) {
 
   if (isLarge) {
     console.log(`\n--- ${baseName}.pdf --- (${(fileSize / 1024 / 1024).toFixed(0)} MB — large PDF mode)`);
+    OCR_AT.file = `${baseName}.pdf`;
   } else {
     console.log(`\n--- ${baseName}.pdf ---`);
+    OCR_AT.file = `${baseName}.pdf`;
   }
 
   // Initial heartbeat so watchers know we've picked up this file
@@ -405,6 +421,7 @@ async function processPdf(pdfPath, outputDir) {
     const pdfDataForPdfjs = Uint8Array.from(pdfBuffer);
     pdfjsDoc = await getDocument({ data: pdfDataForPdfjs, useSystemFonts: true }).promise;
     numPages = pdfjsDoc.numPages;
+    OCR_AT.of = numPages;
     console.log(`  ${numPages} pages`);
 
     // Test render page 1 to detect canvas issues early
@@ -438,6 +455,7 @@ async function processPdf(pdfPath, outputDir) {
 
   for (let i = 1; i <= numPages; i++) {
     process.stdout.write(`  Page ${i}/${numPages}...`);
+    OCR_AT.page = i; OCR_AT.of = numPages; OCR_AT.step = "page";
     await gpuYield();
 
     let base64;
