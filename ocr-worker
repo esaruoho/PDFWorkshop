@@ -308,6 +308,18 @@ process_job() {
     return 1
   fi
 
+  # 2026-12-08 SCRIPT GUARD: glm-ocr cannot read Devanagari — it loops to the token cap on every page
+  # (Rig-Veda bhashya: 23 h of GPU for garbage). Such books go to needs-tesseract/ (a TODO the worker
+  # never drains; MASTER-OCR-LEDGER lists them) instead of blocking the queue. OCR_ALLOW_INDIC=1 overrides.
+  local _lc; _lc="$(printf '%s' "$job_name" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${OCR_ALLOW_INDIC:-0}" != "1" && "$_lc" =~ (sanskrit|hindi|devanagari|marathi|nepali) ]]; then
+    mkdir -p "$REPO_DIR/queue/needs-tesseract"
+    echo "deferred: needs-tesseract (script guard $(date +%F))" >> "$job_file"
+    mv "$job_file" "$REPO_DIR/queue/needs-tesseract/"
+    log "  DEFERRED to needs-tesseract/: Devanagari-script book (glm-ocr loops on it)"
+    return 0
+  fi
+
   # Move to processing
   mv "$job_file" "$PROCESSING_DIR/"
   local proc_job="$PROCESSING_DIR/$(basename "$job_file")"

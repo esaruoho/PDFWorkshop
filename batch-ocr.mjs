@@ -429,6 +429,12 @@ async function processPdf(pdfPath, outputDir) {
   const pages = [];
   let backend = null;
   let consecutiveFails = 0;
+  // 2026-12-08 DOCUMENT LOOP GUARD: a page whose every escalation still looped is marked and the run
+  // went on — so a book glm-ocr cannot read at all (Devanagari Rig-Veda) burned 23 h, each page paying
+  // 1 + escalations full-length calls. Abort when the BOOK is unreadable, not just a page.
+  const LOOP_ABORT_EARLY = Number(process.env.OCR_LOOP_ABORT_EARLY || 5);    // of the first 10 pages
+  const LOOP_ABORT_CONSEC = Number(process.env.OCR_LOOP_ABORT_CONSEC || 8);
+  let loopedPages = 0, consecutiveLooped = 0;
 
   for (let i = 1; i <= numPages; i++) {
     process.stdout.write(`  Page ${i}/${numPages}...`);
@@ -484,6 +490,14 @@ async function processPdf(pdfPath, outputDir) {
       const retried = result.attempts > 1 ? ` after ${result.attempts} attempts` : "";
       process.stdout.write(` ${chars} chars (${result.backend})${retried}\n`);
       consecutiveFails = 0;
+      if (result.loopUnresolved) { loopedPages++; consecutiveLooped++; } else consecutiveLooped = 0;
+      if ((i <= 10 && loopedPages >= LOOP_ABORT_EARLY) || consecutiveLooped >= LOOP_ABORT_CONSEC) {
+        const msg = `ABORTING: ${loopedPages} page(s) looped past every escalation (${consecutiveLooped} in a row, ` +
+          `page ${i}/${numPages}). glm-ocr cannot read this book (wrong script/language?) — not burning the ` +
+          `remaining ${numPages - i} page(s). Route it to another engine (needs-tesseract).`;
+        process.stdout.write(`\n${msg}\n`);
+        throw new Error(msg);
+      }
       pages.push({
         pageNumber: i,
         ocrText: result.text,
