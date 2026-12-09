@@ -530,6 +530,21 @@ JOEOF
   # --- Bump: consume bump-intents, promoting matching pending jobs to priority/ ---
   consume_bump_intents
 
+  # --- after-ocr-once, BETWEEN jobs (2026-12-09) ---
+  # start-ocr.sh only drained this on a supervisor restart, which needs a PDFWorkshop
+  # commit — a queued `cycle` sat 4 days while jobs ran back-to-back. Hand it off
+  # here, with no job running, then hold 120s so a Boot cycle doesn't cut a fresh job.
+  handed=0
+  for f in /Users/esaruoho/work/comms/queue/after-ocr-once/*.txt; do
+    [[ -f "$f" ]] || continue
+    log "[after-ocr-once] between jobs: handing $(basename "$f") to pakettibot: $(head -c 80 "$f")"
+    /bin/mv "$f" "/Users/esaruoho/work/comms/queue/pakettibot-inbox/after-ocr-$(date +%s)-$(basename "$f")" && handed=1
+  done
+  if (( handed )); then
+    heartbeat "between_jobs" "after-ocr-once handed off; holding 120s"
+    sleep 120
+  fi
+
   # Find oldest pending job (FIFO)
   # Priority dir is checked first (LIFO for priority: newest bumped wins)
   local_job="$(ls -t "$PRIORITY_DIR"/*.job 2>/dev/null | head -1 || true)"
