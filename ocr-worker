@@ -538,7 +538,9 @@ JOEOF
   for f in /Users/esaruoho/work/comms/queue/after-ocr-once/*.txt; do
     [[ -f "$f" ]] || continue
     log "[after-ocr-once] between jobs: handing $(basename "$f") to pakettibot: $(head -c 80 "$f")"
-    /bin/mv "$f" "/Users/esaruoho/work/comms/queue/pakettibot-inbox/after-ocr-$(date +%s)-$(basename "$f")" && handed=1
+    dest="/Users/esaruoho/work/comms/queue/pakettibot-inbox/after-ocr-$(date +%s)-$(basename "$f")"
+    # touch: mv keeps the old mtime, and the bridge refuses files >60 min old as stale
+    /bin/mv "$f" "$dest" && touch "$dest" && handed=1
   done
   if (( handed )); then
     heartbeat "between_jobs" "after-ocr-once handed off; holding 120s"

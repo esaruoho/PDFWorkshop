@@ -32,7 +32,8 @@ if [[ -d "$AFTER_OCR" ]]; then
   for f in "$AFTER_OCR"/*.txt; do
     [[ -f "$f" ]] || continue
     echo "[after-ocr-once] handing $(basename "$f") to pakettibot: $(head -c 80 "$f")"
-    /bin/mv "$f" "/Users/esaruoho/work/comms/queue/pakettibot-inbox/after-ocr-$(date +%s)-$(basename "$f")"
+    dest="/Users/esaruoho/work/comms/queue/pakettibot-inbox/after-ocr-$(date +%s)-$(basename "$f")"
+    /bin/mv "$f" "$dest" && touch "$dest"   # fresh mtime: the bridge rejects >60 min old
   done
 fi
 
