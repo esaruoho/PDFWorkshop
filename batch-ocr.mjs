@@ -444,6 +444,21 @@ async function processPdf(pdfPath, outputDir) {
   }
 
   const pages = [];
+  // --- PAGE CHECKPOINT (2026-12-11): an interrupted book resumes at the next page, not page 1. ---
+  // Each finished page is appended to ocr-checkpoints/<baseName>-<bytes>.jsonl the moment it is
+  // read. A restarted job (the worker moves interrupted jobs back to priority/) reloads it and
+  // skips every page it already has. Deleted once the outputs are written.
+  const CKPT_DIR = process.env.OCR_CHECKPOINT_DIR ||
+    path.join(path.dirname(fileURLToPath(import.meta.url)), "ocr-checkpoints");
+  fs.mkdirSync(CKPT_DIR, { recursive: true });
+  const ckptPath = path.join(CKPT_DIR, `${baseName.replace(/^\d{8}-\d{6}-/, "")}-${fileSize}.jsonl`);
+  const done = new Map();
+  if (fs.existsSync(ckptPath)) {
+    for (const ln of fs.readFileSync(ckptPath, "utf8").split("\n")) {
+      try { const r = JSON.parse(ln); if (r && r.text) done.set(r.page, r); } catch {}
+    }
+    if (done.size) console.log(`  RESUMING: ${done.size} page(s) already read (checkpoint ${path.basename(ckptPath)})`);
+  }
   let backend = null;
   let consecutiveFails = 0;
   // 2026-12-08 DOCUMENT LOOP GUARD: a page whose every escalation still looped is marked and the run
@@ -454,6 +469,12 @@ async function processPdf(pdfPath, outputDir) {
   let loopedPages = 0, consecutiveLooped = 0;
 
   for (let i = 1; i <= numPages; i++) {
+    if (done.has(i)) {                      // already read before the interruption
+      const r = done.get(i);
+      pages.push({ pageNumber: i, ocrText: r.text, source: "glm-ocr", history: [] });
+      if (!backend && r.backend) backend = r.backend;
+      continue;
+    }
     process.stdout.write(`  Page ${i}/${numPages}...`);
     OCR_AT.page = i; OCR_AT.of = numPages; OCR_AT.step = "page";
     await gpuYield();
@@ -522,6 +543,7 @@ async function processPdf(pdfPath, outputDir) {
         source: "glm-ocr",
         history: [],
       });
+      try { fs.appendFileSync(ckptPath, JSON.stringify({ page: i, text: result.text, backend: result.backend }) + "\n"); } catch {}
     } else {
       consecutiveFails++;
       // Say WHY. A bare "FAILED" is what let a wholly broken backend run for hours.
@@ -647,6 +669,7 @@ async function processPdf(pdfPath, outputDir) {
     console.warn(`  WARNING: OCR-PDF assembly failed: ${err.message.split("\n")[0]}`);
     console.warn(`  .txt and .pdfws were saved successfully; _ocr.pdf can be re-assembled later.`);
   }
+  try { fs.unlinkSync(ckptPath); } catch {}   // .txt/.pdfws are on disk: the page checkpoint has done its job
 }
 
 async function main() {
