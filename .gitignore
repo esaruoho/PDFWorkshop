@@ -69,3 +69,4 @@ ocr-worker.log.prev
 # queue/ is a symlink to ~/work/comms/queue/worker-status (Syncthing-shared)
 # The dirs are tracked in the comms repo, not here.
 /queue
+ocr-checkpoints/
