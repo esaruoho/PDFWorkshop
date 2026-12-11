@@ -336,6 +336,7 @@ process_job() {
   # Move to processing
   mv "$job_file" "$PROCESSING_DIR/"
   local proc_job="$PROCESSING_DIR/$(basename "$job_file")"
+  echo "started: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$proc_job"
 
   # Create a temp working directory for this job
   local work_dir
@@ -346,6 +347,7 @@ process_job() {
   if ! pdf_path="$(download_pdf "$target" "$work_dir")"; then
     log "  FAILED: Could not download PDF"
     echo "error: download_failed" >> "$proc_job"
+    echo "failed_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$proc_job"
     mv "$proc_job" "$FAILED_DIR/"
     rm -rf "$work_dir"
     return 1
@@ -402,6 +404,7 @@ process_job() {
     log "  FAILED: No OCR output produced (exit=${ocr_exit})"
     echo "error: ocr_failed" >> "$proc_job"
     echo "ocr_exit: ${ocr_exit}" >> "$proc_job"
+    echo "failed_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$proc_job"
     # Preserve OCR log alongside the failed job for post-mortem
     if [[ -f "$ocr_log" ]]; then
       cp "$ocr_log" "${FAILED_DIR}/$(basename "$proc_job" .job).ocr.log" 2>/dev/null || true
