@@ -221,7 +221,58 @@ function looksLooped(text) {
     if (n >= 6) return true;
     seen.set(k, n);
   }
-  return false;
+  return shortLoop(text) !== null;
+}
+// Short-period loops (2026-12-21, Kron 1942 scan pp.72/96): a ~25-char line x8, or a matrix
+// row repeated 40x between \hline lines, never makes six repeated 120-char windows, so the
+// page was accepted as clean. Same rule as convey/ocrquality.py B3.
+const FILLER = new Set(["\\hline", "$$", "\\\\", "", "\\end{array}$$"]);
+export function shortLoop(text) {
+  const ls = text.split("\n").map((x) => x.trim()).filter((x) => !FILLER.has(x));
+  let run = 1;
+  for (let i = 1; i < ls.length; i++) {
+    run = ls[i] === ls[i - 1] && ls[i].length >= 12 ? run + 1 : 1;
+    if (run >= 4) return `line x${run}`;
+  }
+  const t = text.split(/\s+/).filter(Boolean);
+  for (let k = 1; k <= 8; k++) {
+    for (let i = 0; i + k * 10 <= t.length; i++) {
+      const u = t.slice(i, i + k).join(" ");
+      if (u.length < 8) continue;
+      let r = 1;
+      while (t.slice(i + r * k, i + (r + 1) * k).join(" ") === u) r++;
+      if (r >= 10) return `unit x${r}`;
+      if (r > 1) i += (r - 1) * k;
+    }
+  }
+  return null;
+}
+// Last resort for a page that loops at every sampling setting: read it in horizontal strips.
+// A loop usually starts inside one dense block (a matrix); a strip holding less of the page
+// gives the model less to repeat. Cuts are placed in the whitest row near 1/3 and 2/3 height.
+export async function splitBands(base64Data, nBands = 3) {
+  const img = await loadImage(Buffer.from(base64Data, "base64"));
+  const W = img.width, H = img.height;
+  const c = createCanvas(W, H); const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const rowInk = (y) => { let v = 0; for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (px[i] + px[i + 1] + px[i + 2] < 384) v++; } return v; };
+  const cuts = [0];
+  for (let b = 1; b < nBands; b++) {
+    const target = Math.floor((H * b) / nBands), win = Math.floor(H * 0.08);
+    let best = target, bestInk = Infinity;
+    for (let y = Math.max(1, target - win); y < Math.min(H - 1, target + win); y++) {
+      const ink = rowInk(y); if (ink < bestInk) { bestInk = ink; best = y; }
+    }
+    cuts.push(best);
+  }
+  cuts.push(H);
+  const out = [];
+  for (let b = 0; b < nBands; b++) {
+    const y = cuts[b], h = cuts[b + 1] - y; if (h < 20) continue;
+    const k = createCanvas(W, h); k.getContext("2d").drawImage(c, 0, y, W, h, 0, 0, W, h);
+    out.push(k.toBuffer("image/png").toString("base64"));
+  }
+  return out;
 }
 // Cut the text where the repeated window first recurs (keeps everything read before the loop).
 function truncateLoop(text) {
@@ -299,6 +350,21 @@ async function ocrPage(base64Data) {
         }
         if (r.text && r.text.length < best.length) best = r.text;
       }
+      // Strip fallback (2026-12-21): read the page in three horizontal bands.
+      try {
+        const bands = await splitBands(base64Data, 3);
+        const parts = [];
+        for (const b of bands) {
+          let r = await tryOllama(b);
+          if (r.text && looksLooped(r.text)) r = await tryOllama(b, LOOP_ESCALATION[0]);
+          if (!r.text || looksLooped(r.text)) { parts.length = 0; break; }
+          parts.push(r.text);
+        }
+        if (parts.length) {
+          process.stdout.write(` [loop repaired by ${parts.length}-strip read]`);
+          return { text: parts.join("\n"), backend: "ollama", attempts: attempt, loopRepaired: "strips" };
+        }
+      } catch (e) { process.stdout.write(` [strip fallback failed: ${e.message}]`); }
       // Every escalation still looped: keep the text up to the start of the loop and MARK it, so
       // downstream (convey ocrquality / ocr-repair) knows exactly which page still needs a witness.
       return { text: truncateLoop(best) + "\n[OCR-LOOP-UNRESOLVED: page text truncated at repetition]",
